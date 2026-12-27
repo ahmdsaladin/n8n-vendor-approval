@@ -1,0 +1,1981 @@
+{
+  "name": "Vendor bill approval chain",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "vendor-bill",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": false
+        }
+      },
+      "id": "af8fddec-c19e-53d3-8e0f-9185950f3a5c",
+      "name": "Bill arrives",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "path": "vendor-bill-decision",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": false
+        }
+      },
+      "id": "18743c22-716f-5ec2-8714-f65be23a7751",
+      "name": "Decision arrives",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "75b53b6d-2764-5156-893d-4380e1e1a52e",
+      "name": "Hourly sweep",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1120,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "2187258c-5be0-51d3-b9eb-d8f99286b3a0",
+      "name": "Weekly digest",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1120,
+        1140
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c1",
+              "name": "AUTO_APPROVE_UNDER",
+              "value": "500",
+              "type": "number"
+            },
+            {
+              "id": "c2",
+              "name": "SECOND_APPROVER_OVER",
+              "value": "5000",
+              "type": "number"
+            },
+            {
+              "id": "c3",
+              "name": "CURRENCY",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "c4",
+              "name": "APPROVER_1_EMAIL",
+              "value": "APPROVER_1_EMAIL",
+              "type": "string"
+            },
+            {
+              "id": "c5",
+              "name": "APPROVER_2_EMAIL",
+              "value": "APPROVER_2_EMAIL",
+              "type": "string"
+            },
+            {
+              "id": "c6",
+              "name": "ESCALATION_EMAIL",
+              "value": "ESCALATION_EMAIL",
+              "type": "string"
+            },
+            {
+              "id": "c7",
+              "name": "ESCALATE_AFTER_HOURS",
+              "value": "24",
+              "type": "number"
+            },
+            {
+              "id": "c8",
+              "name": "LEDGER_SHEET_ID",
+              "value": "YOUR_SHEET_ID",
+              "type": "string"
+            },
+            {
+              "id": "c9",
+              "name": "EXCEPTIONS_SHEET_ID",
+              "value": "YOUR_SHEET_ID",
+              "type": "string"
+            },
+            {
+              "id": "c10",
+              "name": "PUBLIC_BASE_URL",
+              "value": "https://your-instance.example.com",
+              "type": "string"
+            }
+          ],
+          "options": {}
+        },
+        "options": {}
+      },
+      "id": "ff723418-0ee5-5692-aa36-9cb07b0f604e",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -900,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Guard config — stops the run before a single email goes out if Config still holds placeholders.\n// Every unfilled field is named at once, so one run is enough to find them all.\nconst cfg = $('Config').first().json;\nconst REQUIRED = ['AUTO_APPROVE_UNDER', 'SECOND_APPROVER_OVER', 'CURRENCY', 'APPROVER_1_EMAIL',\n                  'APPROVER_2_EMAIL', 'ESCALATION_EMAIL', 'ESCALATE_AFTER_HOURS',\n                  'LEDGER_SHEET_ID', 'EXCEPTIONS_SHEET_ID', 'PUBLIC_BASE_URL'];\n\nconst unfilled = REQUIRED.filter(function (k) {\n  const v = String(cfg[k] === undefined || cfg[k] === null ? '' : cfg[k]).trim();\n  return v === '' || v === k || v.indexOf('YOUR_') === 0;\n});\n\nif (unfilled.length) {\n  throw new Error('Config is not filled in. Empty or placeholder fields: ' + unfilled.join(', ') +\n    '. Fill them in the Config node, then run again.');\n}\nreturn [{ json: cfg }];\n"
+      },
+      "id": "ae627422-9bc9-5304-aa11-5355b78c34c9",
+      "name": "Guard config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalise bill — one record shape from either trigger.\n// Runs once per item; email and form paths both land here.\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  // Gmail trigger shape: headers/parts present. Form/webhook shape: flat fields.\n  const from = (j.from && (j.from.value ? j.from.value[0].address : j.from)) || j.requester_email || '';\n  const subject = j.subject || j.title || '';\n  const text = (j.text || j.snippet || j.body || j.raw_text || '').toString();\n  const attachments = j.attachments || j.files || [];\n  const first = Array.isArray(attachments) && attachments.length ? attachments[0] : {};\n\n  out.push({ json: {\n    source: j.headers ? 'email' : 'form',\n    received_at: j.date || new Date().toISOString(),\n    requester_email: from,\n    subject,\n    raw_text: text.slice(0, 8000),\n    attachment_name: first.filename || first.name || '',\n    attachment_id: first.attachmentId || first.id || '',\n    // fields below are filled by Extract fields; kept here so the shape is stable\n    vendor: '', invoice_no: '', amount: null, currency: '',\n    due_date: '', fields_missing: [], bill_id: ''\n  }});\n}\nreturn out;\n"
+      },
+      "id": "c3aa4735-f405-56d9-89fd-0df22b2900ff",
+      "name": "Normalise bill",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract fields — reads what it can from the text, records what it could not find.\n// Nothing is guessed: a missing amount stays missing and the bill goes to Exceptions.\nconst REQUIRED = ['vendor', 'invoice_no', 'amount', 'due_date'];\n\nfunction firstMatch(text, patterns) {\n  for (const p of patterns) {\n    const m = text.match(p);\n    if (m && m[1]) return m[1].trim();\n  }\n  return '';\n}\n\nconst out = [];\nfor (const item of $input.all()) {\n  const b = { ...item.json };\n  const t = (b.raw_text || '') + ' ' + (b.subject || '');\n\n  b.vendor = firstMatch(t, [\n    /(?:from|vendor|supplier|billed by)\\s*[:\\-]\\s*([^\\n\\r]{2,60})/i,\n    /^([A-Z][\\w&.\\- ]{2,40}(?:Ltd|LLC|Inc|GmbH|Co\\.?))\\b/m\n  ]);\n  b.invoice_no = firstMatch(t, [\n    /(?:invoice|bill|inv)\\s*(?:no\\.?|number|#)?\\s*[:\\-]?\\s*([A-Z0-9][A-Z0-9\\-\\/]{2,20})/i\n  ]);\n\n  const amt = firstMatch(t, [\n    /(?:total|amount due|grand total|balance due)\\s*[:\\-]?\\s*([0-9][0-9,\\.]*)/i,\n    /(?:total|amount due)\\s*[:\\-]?\\s*[A-Z]{0,3}\\s*([0-9][0-9,\\.]*)/\n  ]);\n  b.amount = amt ? Number(amt.replace(/,/g, '')) : null;\n  if (b.amount !== null && !isFinite(b.amount)) b.amount = null;\n\n  b.currency = firstMatch(t, [/\\b(USD|EUR|GBP|EGP|INR|AED|SAR)\\b/i]).toUpperCase() ||\n               ($('Config').first().json.CURRENCY || '');\n\n  const due = firstMatch(t, [\n    /(?:due(?: date)?|payment due)\\s*[:\\-]?\\s*(\\d{4}-\\d{2}-\\d{2})/i,\n    /(?:due(?: date)?|payment due)\\s*[:\\-]?\\s*(\\d{1,2}[\\/\\.]\\d{1,2}[\\/\\.]\\d{2,4})/i\n  ]);\n  b.due_date = due;\n\n  b.fields_missing = REQUIRED.filter(f => b[f] === '' || b[f] === null);\n  b.bill_id = [b.vendor, b.invoice_no].filter(Boolean).join('-').toLowerCase()\n    .replace(/[^a-z0-9\\-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')\n    || 'bill-' + Date.now();\n\n  out.push({ json: b });\n}\nreturn out;\n"
+      },
+      "id": "48ae4a52-d81b-5797-a2a0-55be2ca75fad",
+      "name": "Extract fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "162f4063",
+              "leftValue": "={{ $json.fields_missing.length }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "162f4063-3c83-552d-af57-3dac4298198f",
+      "name": "Required fields?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -100,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.EXCEPTIONS_SHEET_ID + '/values/' }}Exceptions!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $json.received_at, 'missing fields', $json.fields_missing.join(', '), 'Ask the sender for the missing fields, then resend the bill', 'open' ]] }) }}"
+      },
+      "id": "656ad615-5e39-533f-9cb2-a7e3f61473da",
+      "name": "Exceptions: missing fields",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        120,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: 'To: ' + $json.requester_email + '\\r\\nSubject: We could not read your bill\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + 'We could not read: ' + $json.fields_missing.join(', ') + '. Send them over and we will process it.\\r\\n\\r\\nReference: ' + $json.bill_id }) }}"
+      },
+      "id": "f861680d-bc49-56fc-aeda-1304b8119c64",
+      "name": "Tell requester: missing fields",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        340,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A2:J5000",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "id": "2252afb9-6b10-5a55-aff7-358864de56b1",
+      "name": "Read ledger",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        120,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check duplicate — a bill is a duplicate when the same vendor and invoice number is already in the ledger.\n// A rejected bill does not block a corrected resend.\nconst bill = $('Extract fields').item.json;\nconst first = $input.first().json;\nconst rows = (first.body || first).values || [];\nconst norm = function (s) { return String(s === undefined || s === null ? '' : s).toLowerCase().replace(/\\s+/g, ' ').trim(); };\n\nconst dup = rows.find(function (r) {\n  return norm(r[1]) === norm(bill.vendor) &&\n         norm(r[2]) === norm(bill.invoice_no) &&\n         norm(r[6]) !== 'rejected';\n});\n\nreturn [{ json: Object.assign({}, bill, {\n  is_duplicate: !!dup,\n  duplicate_of: dup ? String(dup[0] || '') : ''\n}) }];\n"
+      },
+      "id": "22b9f60d-238b-5d4b-a9a0-1a0584a7acb3",
+      "name": "Check duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "64152e82",
+              "leftValue": "={{ $json.is_duplicate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "64152e82-fa2a-5d99-8b06-138f4e5fb133",
+      "name": "Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.EXCEPTIONS_SHEET_ID + '/values/' }}Exceptions!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $json.received_at, 'duplicate', 'Already in the ledger for this vendor and invoice number', 'Check the earlier bill; nothing to do unless it was paid twice', 'open' ]] }) }}"
+      },
+      "id": "f629bd9f-9bc0-5c9b-8f0c-cda283826ade",
+      "name": "Exceptions: duplicate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r1",
+                    "leftValue": "={{ $json.amount }}",
+                    "rightValue": "={{ $('Config').first().json.AUTO_APPROVE_UNDER }}",
+                    "operator": {
+                      "type": "number",
+                      "operation": "lt"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "auto"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r2",
+                    "leftValue": "={{ $json.amount }}",
+                    "rightValue": "={{ $('Config').first().json.SECOND_APPROVER_OVER }}",
+                    "operator": {
+                      "type": "number",
+                      "operation": "lte"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "one approver"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r3",
+                    "leftValue": "={{ $json.amount }}",
+                    "rightValue": "={{ $('Config').first().json.SECOND_APPROVER_OVER }}",
+                    "operator": {
+                      "type": "number",
+                      "operation": "gt"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "two approvers"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "other"
+        }
+      },
+      "id": "24afc602-f683-51f5-8a7a-cd33dae78df7",
+      "name": "Route by amount",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        780,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $json.vendor, $json.invoice_no, $json.amount, $json.currency, $json.due_date, 'auto-approved', 'rule', $now.toISO(), $json.source, $json.attachment_name ]] }) }}"
+      },
+      "id": "a72e0e89-ef12-51c5-90e1-05e4456dc58d",
+      "name": "Ledger: auto-approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Audit!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $now.toISO(), 'system', 'auto-approved', 'Under the auto-approve threshold' ]] }) }}"
+      },
+      "id": "587753aa-1b2e-5092-a7ed-24eb17720f34",
+      "name": "Audit: auto-approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1220,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: 'To: ' + $json.requester_email + '\\r\\nSubject: ' + $json.vendor + ' invoice ' + $json.invoice_no + ' approved\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + 'It was under the auto-approve limit and is in the ledger.\\r\\n\\r\\nReference: ' + $json.bill_id }) }}"
+      },
+      "id": "b426c5ea-0901-592a-a23a-766b84ffbb94",
+      "name": "Tell requester: approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ask approver 1 — builds the email with the approve and reject links.\n// The token is a check value, not a signature: the decision webhook compares it with the Approvals row.\nconst b = $('Check duplicate').item.json;\nconst cfg = $('Config').first().json;\nconst asked_at = new Date().toISOString();\nconst token = Buffer.from(b.bill_id + ':' + asked_at).toString('base64url');\nconst base = String(cfg.PUBLIC_BASE_URL).replace(/\\/+$/, '');\n\nconst body = 'Hi,\\n\\n' +\n  b.vendor + ' sent invoice ' + b.invoice_no + ' for ' + b.currency + ' ' + b.amount + ', due ' + b.due_date + '.\\n' +\n  'Requested by ' + b.requester_email + '. ' + (b.attachment_name || 'The bill is in the intake record.') + '\\n\\n' +\n  'Approve: ' + base + '/webhook/vendor-bill-decision?bill=' + encodeURIComponent(b.bill_id) +\n    '&decision=approved&token=' + token + '\\n' +\n  'Reject:  ' + base + '/webhook/vendor-bill-decision?bill=' + encodeURIComponent(b.bill_id) +\n    '&decision=rejected&token=' + token + '\\n\\n' +\n  'If nobody answers within ' + cfg.ESCALATE_AFTER_HOURS + ' hours this goes to ' + cfg.ESCALATION_EMAIL + '.\\n';\n\nreturn [{ json: Object.assign({}, b, {\n  asked_at: asked_at, token: token, approver: cfg.APPROVER_1_EMAIL, level: 'approver 1',\n  gmail_body: JSON.stringify({ raw: 'To: ' + cfg.APPROVER_1_EMAIL +\n    '\\r\\nSubject: Approval needed: ' + b.vendor + ' invoice ' + b.invoice_no + ' - ' + b.currency + ' ' + b.amount +\n    '\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + body })\n}) }];\n"
+      },
+      "id": "ba2c6498-99b2-5ce3-bc7a-53f72c91bed4",
+      "name": "Ask approver 1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: $json.gmail_body }) }}"
+      },
+      "id": "11ad816a-ed55-597c-b527-43170f074d71",
+      "name": "Email approver 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1220,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Approvals!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, 'approver 1', $json.asked_at, '', '', '', 'waiting' ]] }) }}"
+      },
+      "id": "92ebdfff-9b7b-5a72-bc81-357669c468ee",
+      "name": "Record: waiting on approver 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ask approver 1 when a second approver will also be needed. Same email, plus the fact that it is a two-level bill.\nconst b = $('Check duplicate').item.json;\nconst cfg = $('Config').first().json;\nconst asked_at = new Date().toISOString();\nconst token = Buffer.from(b.bill_id + ':' + asked_at).toString('base64url');\nconst base = String(cfg.PUBLIC_BASE_URL).replace(/\\/+$/, '');\n\nconst body = 'Hi,\\n\\n' +\n  b.vendor + ' sent invoice ' + b.invoice_no + ' for ' + b.currency + ' ' + b.amount + ', due ' + b.due_date + '.\\n' +\n  'This is above ' + cfg.CURRENCY + ' ' + cfg.SECOND_APPROVER_OVER + ', so ' + cfg.APPROVER_2_EMAIL +\n  ' approves it after you.\\n\\n' +\n  'Approve: ' + base + '/webhook/vendor-bill-decision?bill=' + encodeURIComponent(b.bill_id) +\n    '&decision=approved&token=' + token + '\\n' +\n  'Reject:  ' + base + '/webhook/vendor-bill-decision?bill=' + encodeURIComponent(b.bill_id) +\n    '&decision=rejected&token=' + token + '\\n\\n' +\n  'If nobody answers within ' + cfg.ESCALATE_AFTER_HOURS + ' hours this goes to ' + cfg.ESCALATION_EMAIL + '.\\n';\n\nreturn [{ json: Object.assign({}, b, {\n  asked_at: asked_at, token: token, approver: cfg.APPROVER_1_EMAIL, level: 'approver 1',\n  gmail_body: JSON.stringify({ raw: 'To: ' + cfg.APPROVER_1_EMAIL +\n    '\\r\\nSubject: Approval needed (two levels): ' + b.vendor + ' invoice ' + b.invoice_no + ' - ' + b.currency + ' ' + b.amount +\n    '\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + body })\n}) }];\n"
+      },
+      "id": "3aeaac4d-bf2b-5d2c-b3b7-2faff1a4b6d9",
+      "name": "Ask approver 1 first",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: $json.gmail_body }) }}"
+      },
+      "id": "f6a80348-842c-5dc1-abf8-9c3de77d2e27",
+      "name": "Email approver 1 (2 level)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1220,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Approvals!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, 'approver 1', $json.asked_at, '', '', '', 'waiting' ]] }) }}"
+      },
+      "id": "62db35bb-009f-5138-9e1d-28f972594b01",
+      "name": "Record: waiting on approver 1 (2 level)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read decision — one shape from the approve/reject link, whether it arrives as query or body.\nconst q = $json.query || {};\nconst b = $json.body || {};\nconst pick = function (k) { return q[k] !== undefined ? q[k] : b[k]; };\n\nconst bill_id = String(pick('bill') || pick('bill_id') || '').trim();\nconst decision = String(pick('decision') || '').toLowerCase();\nconst token = String(pick('token') || '');\nconst decided_by = String(pick('by') || pick('decided_by') || '').trim();\nconst reason = String(pick('reason') || '').trim();\n\nif (!bill_id || ['approved', 'rejected'].indexOf(decision) === -1) {\n  throw new Error('A decision needs a bill and decision=approved or decision=rejected. Received bill=\"' +\n    bill_id + '\" decision=\"' + decision + '\".');\n}\n\nreturn [{ json: {\n  decision_bill_id: bill_id, decision: decision, token: token,\n  decided_by: decided_by, reason: reason, decided_at: new Date().toISOString()\n}}];\n"
+      },
+      "id": "a855b6f0-e2af-59bd-9ff7-27bfbcf5f1b4",
+      "name": "Read decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -900,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A2:J5000",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "id": "f2cacc15-acf4-59ba-8fe1-d69d60ba1cb1",
+      "name": "Read ledger for decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -700,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find the bill — joins the decision back to the ledger row, and decides whether a second approver is needed.\nconst d = $('Read decision').item.json;\nconst cfg = $('Config').first().json;\nconst first = $input.first().json;\nconst rows = (first.body || first).values || [];\n\nconst row = rows.find(function (r) { return String(r[0]) === String(d.decision_bill_id); });\nif (!row) return [{ json: Object.assign({}, d) }];\n\nconst amount = Number(row[3] || 0);\nconst decidedBy = String(d.decided_by || '').toLowerCase();\nconst isSecond = decidedBy && decidedBy === String(cfg.APPROVER_2_EMAIL || '').toLowerCase();\n\nreturn [{ json: {\n  bill_id: String(row[0] || ''), vendor: String(row[1] || ''), invoice_no: String(row[2] || ''),\n  amount: amount, currency: String(row[4] || ''), due_date: String(row[5] || ''),\n  source: String(row[9] || ''), attachment_name: String(row[10] || ''),\n  requester_email: '', decision: d.decision, decided_by: d.decided_by, decided_at: d.decided_at,\n  reason: d.reason || (d.decision === 'rejected' ? 'No reason given' : ''),\n  needs_second: d.decision === 'approved' && amount > Number(cfg.SECOND_APPROVER_OVER) && !isSecond\n}}];\n"
+      },
+      "id": "f7aef844-c446-5ab8-ab48-442cf836ddd5",
+      "name": "Find the bill",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "aa97404d",
+              "leftValue": "={{ $json.bill_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "aa97404d-5a6d-543a-9cc9-57ed9990b5e1",
+      "name": "Bill found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -300,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.EXCEPTIONS_SHEET_ID + '/values/' }}Exceptions!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.decision_bill_id, $now.toISO(), 'unknown bill', 'A decision arrived for a bill that is not in the ledger', 'Check the link in the email; the bill may have been deleted', 'open' ]] }) }}"
+      },
+      "id": "53415a88-2bf8-51a6-975d-a05cb7089bf2",
+      "name": "Exceptions: decision for unknown bill",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -80,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Approvals!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, 'decision', $json.decided_at, $json.decision, $json.decided_by, $json.reason, 'closed' ]] }) }}"
+      },
+      "id": "dd136ae3-3cea-52e9-a28f-f307808c8d4d",
+      "name": "Record decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -80,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0d331d1",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "rejected",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f0d331d1-7b2f-5f98-a19a-270ca3e2fa7e",
+      "name": "Rejected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        140,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $json.vendor, $json.invoice_no, $json.amount, $json.currency, $json.due_date, 'rejected', $json.decided_by, $json.decided_at, $json.source, $json.attachment_name ]] }) }}"
+      },
+      "id": "7316dd25-d8f1-53c9-8866-f5d9d0755825",
+      "name": "Ledger: rejected",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: 'To: ' + $json.requester_email + '\\r\\nSubject: ' + $json.vendor + ' invoice ' + $json.invoice_no + ' was not approved\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + 'Reason: ' + $json.reason + '\\r\\n\\r\\nReference: ' + $json.bill_id }) }}"
+      },
+      "id": "029fa8eb-40f8-5df9-88d0-08fdce0e60d1",
+      "name": "Tell requester: rejected",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        580,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ced32f90",
+              "leftValue": "={{ $json.needs_second }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ced32f90-d98f-5390-8641-6e50664f3e75",
+      "name": "Second approver needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        360,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ask approver 2 — after approver 1 said yes on a bill above the second threshold.\nconst d = $('Find the bill').item.json;\nconst cfg = $('Config').first().json;\nconst asked_at = new Date().toISOString();\nconst token = Buffer.from(d.bill_id + ':2:' + asked_at).toString('base64url');\nconst base = String(cfg.PUBLIC_BASE_URL).replace(/\\/+$/, '');\n\nconst body = 'Hi,\\n\\n' +\n  d.vendor + ' invoice ' + d.invoice_no + ' for ' + d.currency + ' ' + d.amount + ' was approved by ' +\n  d.decided_by + ' on ' + d.decided_at + '.\\nIt is above ' + cfg.CURRENCY + ' ' + cfg.SECOND_APPROVER_OVER +\n  ', so it needs your approval before it is paid.\\n\\n' +\n  'Approve: ' + base + '/webhook/vendor-bill-decision?bill=' + encodeURIComponent(d.bill_id) +\n    '&decision=approved&token=' + token + '\\n' +\n  'Reject:  ' + base + '/webhook/vendor-bill-decision?bill=' + encodeURIComponent(d.bill_id) +\n    '&decision=rejected&token=' + token + '\\n';\n\nreturn [{ json: Object.assign({}, d, {\n  asked_at: asked_at, token: token, level: 'approver 2',\n  gmail_body: JSON.stringify({ raw: 'To: ' + cfg.APPROVER_2_EMAIL +\n    '\\r\\nSubject: Second approval: ' + d.vendor + ' invoice ' + d.invoice_no + ' - ' + d.currency + ' ' + d.amount +\n    '\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + body })\n}) }];\n"
+      },
+      "id": "a1e14989-99df-5ce8-8086-62b76b4c0bc3",
+      "name": "Ask approver 2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: $json.gmail_body }) }}"
+      },
+      "id": "0ed40931-9684-5ff0-befa-e8cac061a0e1",
+      "name": "Email approver 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Approvals!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, 'approver 2', $json.asked_at, '', '', '', 'waiting' ]] }) }}"
+      },
+      "id": "52c17ec0-1854-53b3-b62c-853d9e598cd7",
+      "name": "Record: waiting on approver 2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $json.vendor, $json.invoice_no, $json.amount, $json.currency, $json.due_date, 'approved', $json.decided_by, $json.decided_at, $json.source, $json.attachment_name ]] }) }}"
+      },
+      "id": "b2c555a2-e2d3-5f90-a024-899ad3d5a040",
+      "name": "Ledger: approved",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        580,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Audit!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $json.decided_at, $json.decided_by, $json.decision, $json.reason ]] }) }}"
+      },
+      "id": "8cd37e7b-9c7c-5ac8-afc9-7ba52ec5fd63",
+      "name": "Audit: decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: 'To: ' + $json.requester_email + '\\r\\nSubject: ' + $json.vendor + ' invoice ' + $json.invoice_no + ' approved\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + 'Approved by ' + $json.decided_by + '. It is in the ledger.\\r\\n\\r\\nReference: ' + $json.bill_id }) }}"
+      },
+      "id": "28caa120-40bc-5c4f-b627-2edaecb58e11",
+      "name": "Tell requester: approved by person",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Approvals!A2:G5000",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "id": "5734912e-ec9c-5483-af61-b67282dc7424",
+      "name": "Sweep: read approvals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -900,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A2:J5000",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "id": "df0a8867-1b6d-577a-a325-fd481a472fe5",
+      "name": "Sweep: read bills",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -700,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find stalled bills — asked, still waiting, and past the deadline. This is what makes the timeout do something.\nconst cfg = $('Config').first().json;\nconst appr = (($('Sweep: read approvals').first().json.body || $('Sweep: read approvals').first().json).values) || [];\nconst bills = (($('Sweep: read bills').first().json.body || $('Sweep: read bills').first().json).values) || [];\nconst limitHours = Number(cfg.ESCALATE_AFTER_HOURS || 24);\nconst now = Date.now();\nconst out = [];\n\nappr.forEach(function (r) {\n  const bill_id = String(r[0] || '');\n  const level = String(r[1] || '');\n  const asked_at = String(r[2] || '');\n  const status = String(r[6] || '').toLowerCase();\n  if (status !== 'waiting' || !asked_at) return;\n\n  const waited = (now - new Date(asked_at).getTime()) / 3600000;\n  if (!(waited >= limitHours)) return;\n\n  const bill = bills.find(function (b) { return String(b[0]) === bill_id; }) || [];\n  const billStatus = String(bill[6] || '').toLowerCase();\n  if (['approved', 'rejected', 'stalled', 'auto-approved'].indexOf(billStatus) !== -1) return;\n\n  out.push({ json: {\n    bill_id: bill_id, vendor: String(bill[1] || ''), invoice_no: String(bill[2] || ''),\n    amount: Number(bill[3] || 0), currency: String(bill[4] || ''), due_date: String(bill[5] || ''),\n    source: String(bill[9] || ''), attachment_name: String(bill[10] || ''),\n    level: level, asked_at: asked_at, waited_hours: Math.round(waited),\n    escalation_email: cfg.ESCALATION_EMAIL\n  }});\n});\n\nreturn out;\n"
+      },
+      "id": "726e9381-2ba5-5b8e-99dd-1e0931a4295b",
+      "name": "Find stalled bills",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5a27ff77",
+              "leftValue": "={{ $json.bill_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5a27ff77-c02c-5f81-8db2-70c52459f9cb",
+      "name": "Anything stalled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -300,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: 'To: ' + $json.escalation_email + '\\r\\nSubject: No decision yet: ' + $json.vendor + ' invoice ' + $json.invoice_no + '\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + 'Waited ' + $json.waited_hours + ' hours with no decision. It is marked stalled and will not be paid until someone decides.\\r\\n\\r\\nReference: ' + $json.bill_id }) }}"
+      },
+      "id": "887ab1e7-4834-5988-8493-837023c5667e",
+      "name": "Escalate to owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -80,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $json.vendor, $json.invoice_no, $json.amount, $json.currency, $json.due_date, 'stalled', '', '', $json.source, $json.attachment_name ]] }) }}"
+      },
+      "id": "c7dca3bd-c556-5ad9-bbae-9f0c0f414d37",
+      "name": "Mark stalled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        140,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.EXCEPTIONS_SHEET_ID + '/values/' }}Exceptions!A1:append?valueInputOption=USER_ENTERED",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[ $json.bill_id, $now.toISO(), 'stalled', 'No decision after the deadline', 'Chase the approver or decide it yourself; the bill is not paid', 'open' ]] }) }}"
+      },
+      "id": "8c35f221-91ce-55df-8c6c-69b680bd3142",
+      "name": "Exceptions: stalled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.LEDGER_SHEET_ID + '/values/' }}Bills!A2:J5000",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "id": "ef8da465-de71-511a-b490-d81066400ad2",
+      "name": "Digest: read bills",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -900,
+        1140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://sheets.googleapis.com/v4/spreadsheets/' + $('Config').first().json.EXCEPTIONS_SHEET_ID + '/values/' }}Exceptions!A2:F5000",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api"
+      },
+      "id": "06dbb3ab-9d66-54e1-9f83-fc4313cc1228",
+      "name": "Digest: read exceptions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -700,
+        1140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Weekly digest — what was approved, rejected, stalled, and what is still sitting in Exceptions.\nconst bills = (($('Digest: read bills').first().json.body || $('Digest: read bills').first().json).values) || [];\nconst exc = (($('Digest: read exceptions').first().json.body || $('Digest: read exceptions').first().json).values) || [];\nconst cfg = $('Config').first().json;\nconst count = function (s) { return bills.filter(function (r) { return String(r[6] || '').toLowerCase() === s; }).length; };\nconst open = exc.filter(function (r) { return String(r[5] || '').toLowerCase() !== 'resolved'; });\n\nconst lines = [\n  'Last week in vendor bills:',\n  '- approved: ' + (count('approved') + count('auto-approved')),\n  '- rejected: ' + count('rejected'),\n  '- stalled: ' + count('stalled'),\n  '- open exceptions: ' + open.length\n];\nif (open.length) {\n  const oldest = open[0];\n  lines.push('- oldest open exception: ' + String(oldest[2] || '') + ' for ' + String(oldest[0] || '') + ', opened ' + String(oldest[1] || ''));\n}\n\nreturn [{ json: { digest_to: cfg.ESCALATION_EMAIL, digest_text: lines.join('\\n') + '\\n' } }];\n"
+      },
+      "id": "e6e1cb42-cf59-589d-ad1c-229a269eba09",
+      "name": "Build digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        1140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: 'To: ' + $json.digest_to + '\\r\\nSubject: Vendor bills last week\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n' + $json.digest_text }) }}"
+      },
+      "id": "9c69e2f1-c266-59e5-b574-28d174091d69",
+      "name": "Send digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -300,
+        1140
+      ]
+    },
+    {
+      "parameters": {
+        "content": "**Vendor bill approval chain**\n\nA bill arrives, gets checked, and is routed by amount to nobody, one approver, or two.\nNo answer inside the deadline escalates and marks the bill stalled. Every step is written to Audit.\n\n**Before the first run** fill Config, then read the guard run: it stops and names every empty field.\nSheets needed: Bills, Approvals, Audit, Exceptions. Gmail for the asks.",
+        "width": 520,
+        "height": 300
+      },
+      "id": "1b7eb63e-a03e-5e6d-b0b8-30946c7d9ead",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1160,
+        -520
+      ]
+    },
+    {
+      "parameters": {
+        "content": "**1 Intake and checks**\nMissing fields and duplicates leave here. The run carries on.",
+        "width": 460,
+        "height": 120
+      },
+      "id": "524c27f9-3322-5786-a376-bbce639e7827",
+      "name": "Section: intake",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        -380
+      ]
+    },
+    {
+      "parameters": {
+        "content": "**2 Route by amount**\nUnder the first threshold nobody approves; between the thresholds one approver; above the second, two.",
+        "width": 460,
+        "height": 120
+      },
+      "id": "a0b81829-f016-5790-97be-e97511dad534",
+      "name": "Section: routing",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        760,
+        -380
+      ]
+    },
+    {
+      "parameters": {
+        "content": "**3 Decision**\nThe decision webhook is the resume. A late decision still lands on the same bill.",
+        "width": 460,
+        "height": 120
+      },
+      "id": "7dbdfd9a-74a5-5f8c-b499-99c3d51a5c9b",
+      "name": "Section: decision",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -940,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "content": "**4 Hourly sweep**\nNothing waits forever. Past the deadline: escalate, mark stalled, record it.",
+        "width": 460,
+        "height": 120
+      },
+      "id": "526daf0b-57fb-5a4f-be9e-4e951ac97ebe",
+      "name": "Section: sweep",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -940,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "content": "**5 Weekly digest**\nWhat was approved, rejected, stalled and left in Exceptions.",
+        "width": 460,
+        "height": 120
+      },
+      "id": "de0a4fe7-8e47-533d-9bac-9315cad66998",
+      "name": "Section: digest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -940,
+        1040
+      ]
+    }
+  ],
+  "connections": {
+    "Bill arrives": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Guard config",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sweep: read approvals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Digest: read bills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard config": {
+      "main": [
+        [
+          {
+            "node": "Normalise bill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise bill": {
+      "main": [
+        [
+          {
+            "node": "Extract fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract fields": {
+      "main": [
+        [
+          {
+            "node": "Required fields?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Required fields?": {
+      "main": [
+        [
+          {
+            "node": "Exceptions: missing fields",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exceptions: missing fields": {
+      "main": [
+        [
+          {
+            "node": "Tell requester: missing fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read ledger": {
+      "main": [
+        [
+          {
+            "node": "Check duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check duplicate": {
+      "main": [
+        [
+          {
+            "node": "Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Exceptions: duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route by amount",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by amount": {
+      "main": [
+        [
+          {
+            "node": "Ledger: auto-approved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask approver 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask approver 1 first",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Ledger: auto-approved": {
+      "main": [
+        [
+          {
+            "node": "Audit: auto-approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit: auto-approved": {
+      "main": [
+        [
+          {
+            "node": "Tell requester: approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask approver 1": {
+      "main": [
+        [
+          {
+            "node": "Email approver 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email approver 1": {
+      "main": [
+        [
+          {
+            "node": "Record: waiting on approver 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask approver 1 first": {
+      "main": [
+        [
+          {
+            "node": "Email approver 1 (2 level)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email approver 1 (2 level)": {
+      "main": [
+        [
+          {
+            "node": "Record: waiting on approver 1 (2 level)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision arrives": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read decision": {
+      "main": [
+        [
+          {
+            "node": "Read ledger for decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read ledger for decision": {
+      "main": [
+        [
+          {
+            "node": "Find the bill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the bill": {
+      "main": [
+        [
+          {
+            "node": "Bill found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bill found?": {
+      "main": [
+        [
+          {
+            "node": "Record decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Exceptions: decision for unknown bill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record decision": {
+      "main": [
+        [
+          {
+            "node": "Rejected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rejected?": {
+      "main": [
+        [
+          {
+            "node": "Ledger: rejected",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Second approver needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ledger: rejected": {
+      "main": [
+        [
+          {
+            "node": "Tell requester: rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Second approver needed?": {
+      "main": [
+        [
+          {
+            "node": "Ask approver 2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ledger: approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask approver 2": {
+      "main": [
+        [
+          {
+            "node": "Email approver 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email approver 2": {
+      "main": [
+        [
+          {
+            "node": "Record: waiting on approver 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ledger: approved": {
+      "main": [
+        [
+          {
+            "node": "Audit: decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit: decision": {
+      "main": [
+        [
+          {
+            "node": "Tell requester: approved by person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hourly sweep": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sweep: read approvals": {
+      "main": [
+        [
+          {
+            "node": "Sweep: read bills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sweep: read bills": {
+      "main": [
+        [
+          {
+            "node": "Find stalled bills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find stalled bills": {
+      "main": [
+        [
+          {
+            "node": "Anything stalled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything stalled?": {
+      "main": [
+        [
+          {
+            "node": "Escalate to owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Escalate to owner": {
+      "main": [
+        [
+          {
+            "node": "Mark stalled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark stalled": {
+      "main": [
+        [
+          {
+            "node": "Exceptions: stalled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly digest": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest: read bills": {
+      "main": [
+        [
+          {
+            "node": "Digest: read exceptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest: read exceptions": {
+      "main": [
+        [
+          {
+            "node": "Build digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build digest": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}
